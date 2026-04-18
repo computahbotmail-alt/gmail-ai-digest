@@ -1,0 +1,135 @@
+{
+  "name": "Gmail AI Daily Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "cron-8am-weekdays",
+      "name": "Daily 8am Mon-Fri",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "resource": "thread",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 50,
+        "filters": {
+          "q": "is:unread newer_than:1d"
+        }
+      },
+      "id": "fetch-unread",
+      "name": "Gmail: Fetch Unread",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [460, 300],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_ME",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "split-per-thread",
+      "name": "Split Per Thread",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$credentials.anthropicApiKey}}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-haiku-4-5\",\n  \"max_tokens\": 300,\n  \"messages\": [{\n    \"role\": \"user\",\n    \"content\": \"Summarize this email thread in ONE SENTENCE (the point). If the sender wants a reply or action, note the action in 5 words. Output as JSON: {\\\"point\\\": \\\"...\\\", \\\"action\\\": \\\"...\\\" or null, \\\"urgency\\\": \\\"high|normal|fyi\\\"}.\\n\\nFROM: {{$json.from}}\\nSUBJECT: {{$json.subject}}\\n\\nBODY:\\n{{$json.snippet}}\"\n  }]\n}"
+      },
+      "id": "claude-summarize",
+      "name": "Claude: Summarize",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Aggregate per-thread summaries into one HTML digest\nconst threads = $input.all();\nconst groups = { high: [], normal: [], fyi: [] };\nfor (const t of threads) {\n  try {\n    const raw = JSON.parse(t.json.content?.[0]?.text ?? '{}');\n    const urgency = raw.urgency || 'normal';\n    groups[urgency] = groups[urgency] || [];\n    groups[urgency].push({\n      from: t.json.from,\n      subject: t.json.subject,\n      point: raw.point,\n      action: raw.action,\n    });\n  } catch (e) { /* skip malformed */ }\n}\n\nconst emoji = { high: '🔥', normal: '✅', fyi: '👀' };\nconst sections = ['high', 'normal', 'fyi']\n  .filter(k => groups[k].length)\n  .map(k => `<h3>${emoji[k]} ${k.toUpperCase()} (${groups[k].length})</h3><ul>` +\n    groups[k].map(x => `<li><b>${x.from}</b> — ${x.point}${x.action ? ` <i>(→ ${x.action})</i>` : ''}<br><small>${x.subject}</small></li>`).join('') +\n    '</ul>').join('');\n\nreturn [{ json: { html: `<h2>Morning Digest — ${new Date().toDateString()}</h2>${sections}` } }];"
+      },
+      "id": "compile-digest",
+      "name": "Compile Digest HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "YOUR_EMAIL_HERE@example.com",
+        "subject": "=📬 Morning Digest — {{new Date().toDateString()}}",
+        "emailType": "html",
+        "message": "={{$json.html}}"
+      },
+      "id": "send-digest",
+      "name": "Send Digest Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1340, 300],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_ME",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily 8am Mon-Fri": {
+      "main": [[{ "node": "Gmail: Fetch Unread", "type": "main", "index": 0 }]]
+    },
+    "Gmail: Fetch Unread": {
+      "main": [[{ "node": "Split Per Thread", "type": "main", "index": 0 }]]
+    },
+    "Split Per Thread": {
+      "main": [[{ "node": "Claude: Summarize", "type": "main", "index": 0 }]]
+    },
+    "Claude: Summarize": {
+      "main": [[{ "node": "Compile Digest HTML", "type": "main", "index": 0 }]]
+    },
+    "Compile Digest HTML": {
+      "main": [[{ "node": "Send Digest Email", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    { "name": "email" },
+    { "name": "ai" },
+    { "name": "demo" }
+  ]
+}
